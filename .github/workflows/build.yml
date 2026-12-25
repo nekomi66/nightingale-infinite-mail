@@ -1,0 +1,169 @@
+name: Build Cross-Platform
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test
+
+  build-android:
+    name: Build Android (APK)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Build Android APKs (split per ABI)
+        env:
+          MANYMAIL_UNSIGNED: 'true'
+        run: flutter build apk --release --split-per-abi --android-skip-build-dependency-validation
+      - name: Build Android Universal APK
+        env:
+          MANYMAIL_UNSIGNED: 'true'
+        run: flutter build apk --release --android-skip-build-dependency-validation
+      - name: Package Android artifacts
+        run: |
+          mkdir -p dist-android
+          cp build/app/outputs/flutter-apk/*.apk dist-android/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-infinite-mail-android
+          path: dist-android/*.apk
+
+  build-linux:
+    name: Build Linux
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libsecret-1-dev libjsoncpp-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release
+      - name: Archive Linux bundle
+        run: |
+          mkdir -p dist-linux
+          tar -czf dist-linux/nightingale-infinite-mail-linux-x64.tar.gz \
+            -C build/linux/x64/release/bundle .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-infinite-mail-linux
+          path: dist-linux/*.tar.gz
+
+  build-windows:
+    name: Build Windows
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Archive Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* `
+            -DestinationPath dist-windows/nightingale-infinite-mail-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-infinite-mail-windows
+          path: dist-windows/*.zip
+
+  build-macos:
+    name: Build macOS
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Archive macOS app
+        run: |
+          mkdir -p dist-macos
+          cd build/macos/Build/Products/Release
+          zip -r "$GITHUB_WORKSPACE/dist-macos/nightingale-infinite-mail-macos.zip" *.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-infinite-mail-macos
+          path: dist-macos/*.zip
+
+  build-ios:
+    name: Build iOS (Unsigned IPA)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist-ios Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r dist-ios/nightingale-infinite-mail-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightingale-infinite-mail-ios
+          path: dist-ios/*.ipa
+
+  release:
+    name: Create GitHub Release
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success'
+    needs: [test, build-android, build-linux, build-windows, build-macos, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-artifacts/*
